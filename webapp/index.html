@@ -289,11 +289,8 @@ $("m-out").onclick = () => logout(false);
 // клавиатура iOS: подгоняем высоту под видимую область
 if (window.visualViewport) { const fit = () => { $("app").style.height = visualViewport.height + "px"; scroll(); }; visualViewport.addEventListener("resize", fit); fit(); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
+window.addEventListener("online", () => { flushOutbox(); });
 start();
 </script>
 </body>
 </html>
-
-<script>
-window.addEventListener("online", () => { flushOutbox(); });
-</script>
