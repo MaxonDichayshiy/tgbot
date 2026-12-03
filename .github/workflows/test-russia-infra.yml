@@ -1,0 +1,48 @@
+name: Test Russia infrastructure branch
+
+on:
+  push:
+    branches:
+      - russia-infra-evaluation
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python sources
+        run: python -m compileall -q .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check PWA JavaScript syntax
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("webapp/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script(?:\s[^>]*)?>([\s\S]*?)</script>", html, flags=re.I)
+          inline = [item for item in scripts if item.strip()]
+          if len(inline) != 1:
+              raise SystemExit(f"Expected one inline application script, found {len(inline)}")
+          Path("/tmp/slopchik-app.js").write_text(inline[0], encoding="utf-8")
+          PY
+          node --check /tmp/slopchik-app.js
+          node --check webapp/sw.js
+
+      - name: Build Docker image (no push)
+        run: docker build --pull -t slopchik-russia-test:ci .
