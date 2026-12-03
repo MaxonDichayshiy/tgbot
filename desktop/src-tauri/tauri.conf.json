@@ -17,8 +17,7 @@
         "height": 820,
         "minWidth": 900,
         "minHeight": 620,
-        "decorations": false,
-        "url": "https://tgbot-naew.onrender.com/desktop/"
+        "decorations": false
       }
     ],
     "security": {
