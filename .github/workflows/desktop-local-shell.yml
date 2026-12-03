@@ -1,0 +1,51 @@
+name: Desktop local shell checks
+
+on:
+  push:
+    branches:
+      - desktop-local-shell
+  pull_request:
+    branches:
+      - desktop-app
+    paths:
+      - "desktop/**"
+      - "app_api.py"
+      - ".github/workflows/desktop-local-shell.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-check:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check Python syntax
+        run: python -m compileall -q app_api.py
+
+      - name: Check bundled desktop JavaScript
+        shell: pwsh
+        run: |
+          $html = Get-Content "desktop/ui/index.html" -Raw
+          $match = [regex]::Match($html, '(?s)<script>(.*?)</script>')
+          if (-not $match.Success) { throw "Inline desktop script not found" }
+          Set-Content -Path "$env:RUNNER_TEMP/desktop-ui.js" -Value $match.Groups[1].Value -NoNewline
+          node --check "$env:RUNNER_TEMP/desktop-ui.js"
+
+      - name: Check Tauri desktop project
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --features custom-protocol
