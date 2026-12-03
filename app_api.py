@@ -380,6 +380,16 @@ def mount(app: web.Application, c):
         except Exception:
             return web.json_response({"error": "bad request"}, status=400)
         text = str(body.get("text", ""))[:6000]
+        request_id = str(body.get("client_message_id", "")).strip()[:100]
+        st = state_for(uid)
+        if request_id:
+            saved = await st.get_data()
+            cache = saved.get("_web_idempotency", {})
+            previous = cache.get(request_id) if isinstance(cache, dict) else None
+            if previous is not None:
+                if previous.get("_processed_without_result"):
+                    return web.json_response({"text": "Этот запрос уже был обработан сервером, но ответ с вложением не удалось восстановить. Не отправляю его повторно, чтобы не запускать генерацию второй раз."})
+                return web.json_response(previous)
         att = None
         f = body.get("file")
         if f and f.get("b64"):
@@ -388,10 +398,17 @@ def mount(app: web.Application, c):
                 return web.json_response({"error": "Файл слишком большой (до 9 МБ)."}, status=413)
             att = {"name": str(f.get("name", "file"))[:120], "mime": str(f.get("mime", "")) or "application/octet-stream", "data": data}
         try:
-            res = await respond(c, state_for(uid), text, att)
+            res = await respond(c, st, text, att)
         except Exception as e:  # noqa
             log.exception("chat")
             return web.json_response({"error": "Ошибка на сервере, попробуйте ещё раз."}, status=500)
+        if request_id:
+            saved = await st.get_data()
+            cache = dict(saved.get("_web_idempotency", {}))
+            cache[request_id] = res if not res.get("attachments") else {"_processed_without_result": True}
+            while len(cache) > 12:
+                cache.pop(next(iter(cache)))
+            await st.update_data(_web_idempotency=cache)
         return web.json_response(res)
 
     async def voice(request):
