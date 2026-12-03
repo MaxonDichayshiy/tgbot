@@ -92,6 +92,56 @@ const $ = (id) => document.getElementById(id);
 const msgs = $("msgs"), textEl = $("text");
 let token = localStorage.getItem("slop_token") || "", busy = false, pending = null, rec = null;
 
+const LOCAL_CHAT_KEY = () => "slop_local_chat_v1_" + (localStorage.getItem("slop_user_id") || "unknown");
+const OUTBOX_KEY = () => "slop_outbox_v1_" + (localStorage.getItem("slop_user_id") || "unknown");
+function readStored(key, fallback) {
+  try { const value = JSON.parse(localStorage.getItem(key) || "null"); return value == null ? fallback : value; }
+  catch (_) { return fallback; }
+}
+function saveLocalHistory() {
+  const rows = [...msgs.querySelectorAll(".m")].filter((el) => el.id !== "typing")
+    .map((el) => ({ role: el.classList.contains("me") ? "user" : "assistant", text: (el.innerText || "").trim() }))
+    .filter((m) => m.text).slice(-60);
+  try { localStorage.setItem(LOCAL_CHAT_KEY(), JSON.stringify(rows)); } catch (_) {}
+}
+function restoreLocalHistory() {
+  const rows = readStored(LOCAL_CHAT_KEY(), []);
+  if (!Array.isArray(rows) || !rows.length) return false;
+  msgs.innerHTML = "";
+  rows.forEach((m) => add(m.role === "user" ? "me" : "bot", md(String(m.text || ""))));
+  return true;
+}
+function enqueueOffline(text) {
+  const queue = readStored(OUTBOX_KEY(), []);
+  queue.push({ id: String(Date.now()) + "-" + String(queue.length), text: text.slice(0, 6000) });
+  try { localStorage.setItem(OUTBOX_KEY(), JSON.stringify(queue.slice(-20))); } catch (_) {}
+  add("bot", "📴 Нет соединения. Сообщение сохранено на этом устройстве и будет отправлено после восстановления связи.");
+  saveLocalHistory();
+}
+async function flushOutbox() {
+  if (!navigator.onLine || busy || !token) return;
+  const queue = readStored(OUTBOX_KEY(), []);
+  if (!Array.isArray(queue) || !queue.length) return;
+  busy = true;
+  try {
+    while (queue.length && navigator.onLine) {
+      typing(true);
+      try {
+        const res = await api("/api/chat", { text: queue[0].text });
+        queue.shift();
+        localStorage.setItem(OUTBOX_KEY(), JSON.stringify(queue));
+        typing(false);
+        renderReply(res);
+        saveLocalHistory();
+      } catch (e) {
+        typing(false);
+        if (e.message !== "auth") add("bot", "⚠️ Не удалось отправить сохранённое сообщение. Оно останется на устройстве до следующего подключения.");
+        break;
+      }
+    }
+  } finally { busy = false; }
+}
+
 function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 function md(src) {
   const blocks = [];
@@ -143,18 +193,27 @@ async function loginWith(body) {
   const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || "Не удалось войти");
-  token = j.token; localStorage.setItem("slop_token", token); $("sub").textContent = j.name ? "для " + j.name : "помощник";
+  token = j.token; localStorage.setItem("slop_token", token); if (j.user_id) localStorage.setItem("slop_user_id", String(j.user_id)); $("sub").textContent = j.name ? "для " + j.name : "помощник";
 }
 async function start() {
   const tg = window.Telegram && Telegram.WebApp;
   if (tg && tg.initData) { try { tg.ready(); tg.expand(); await loginWith({ initData: tg.initData }); } catch (e) { showLogin(true, e.message); return; } }
   if (!token) { showLogin(true); return; }
   showLogin(false);
+  const hasLocal = restoreLocalHistory();
+  if (!hasLocal) msgs.innerHTML = '<div class="hint">Напишите вопрос, пришлите фото или документ, попросите «нарисуй…», «погода в…», «загугли…»</div>';
   try {
     const h = await api("/api/history");
+    msgs.innerHTML = "";
     if (!h.messages.length) msgs.innerHTML = '<div class="hint">Напишите вопрос, пришлите фото или документ, попросите «нарисуй…», «погода в…», «загугли…»</div>';
     h.messages.forEach((m) => { if (m.text) add(m.role === "user" ? "me" : "bot", md(m.text)); });
-  } catch (e) { if (e.message !== "auth") add("bot", esc(e.message)); }
+    saveLocalHistory();
+  } catch (e) {
+    if (e.message !== "auth") add("bot", navigator.onLine
+      ? "⚠️ Сервер пока недоступен. Показана сохранённая история с этого устройства."
+      : "📴 Нет интернета. Показана сохранённая история с этого устройства.");
+  }
+  await flushOutbox();
 }
 $("enter").onclick = async () => {
   try { await loginWith({ code: $("code").value.trim() }); $("code").value = ""; start(); } catch (e) { $("err").textContent = e.message; }
@@ -182,6 +241,13 @@ async function send(text, voiceBlob) {
     label = (f.type.startsWith("image/") ? "" : "📎 " + esc(f.name) + "<br>") + label;
     const me = add("me", label); if (f.type.startsWith("image/")) renderAtt(me, { type: "image", mime: f.type, b64: file.b64 }); }
   else if (!voiceBlob) add("me", label);
+  if (!navigator.onLine) {
+    if (!file && !voiceBlob && text.trim()) enqueueOffline(text.trim());
+    else { add("bot", "📴 Нет соединения. Текстовая история сохранена, но вложения и голосовую запись нужно будет отправить повторно после восстановления связи."); saveLocalHistory(); }
+    busy = false;
+    return;
+  }
+  saveLocalHistory();
   typing(true);
   try {
     let res;
@@ -190,7 +256,8 @@ async function send(text, voiceBlob) {
     typing(false);
     if (res.heard) add("me", "🎙 " + esc(res.heard));
     renderReply(res);
-  } catch (e) { typing(false); if (e.message !== "auth") add("bot", "⚠️ " + esc(e.message)); }
+    saveLocalHistory();
+  } catch (e) { typing(false); if (e.message !== "auth") add("bot", "⚠️ " + esc(e.message)); saveLocalHistory(); }
   busy = false;
 }
 $("form").addEventListener("submit", (e) => { e.preventDefault(); const t = textEl.value.trim(); if (!t && !pending) return; textEl.value = ""; textEl.style.height = "auto"; send(t); });
@@ -211,7 +278,7 @@ $("mic").onclick = async () => {
 
 $("menubtn").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("on"); };
 document.addEventListener("click", () => $("menu").classList.remove("on"));
-$("m-reset").onclick = async () => { try { await api("/api/reset", {}); msgs.innerHTML = '<div class="hint">Диалог очищен</div>'; } catch (_) {} };
+$("m-reset").onclick = async () => { try { await api("/api/reset", {}); msgs.innerHTML = '<div class="hint">Диалог очищен</div>'; localStorage.removeItem(LOCAL_CHAT_KEY()); localStorage.removeItem(OUTBOX_KEY()); } catch (_) {} };
 $("m-prompt").onclick = async () => {
   try { const cur = (await api("/api/prompt", { get: true })).text || "";
     const t = prompt("Как отвечать? Например: «Отвечай кратко, как преподаватель». Пусто — стандартный стиль.", cur);
@@ -226,3 +293,7 @@ start();
 </script>
 </body>
 </html>
+
+<script>
+window.addEventListener("online", () => { flushOutbox(); });
+</script>
