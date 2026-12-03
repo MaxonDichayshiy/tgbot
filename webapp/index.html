@@ -111,11 +111,12 @@ function restoreLocalHistory() {
   rows.forEach((m) => add(m.role === "user" ? "me" : "bot", md(String(m.text || ""))));
   return true;
 }
-function enqueueOffline(text) {
+function enqueueOffline(text, id) {
   const queue = readStored(OUTBOX_KEY(), []);
-  queue.push({ id: String(Date.now()) + "-" + String(queue.length), text: text.slice(0, 6000) });
+  const messageId = id || (String(Date.now()) + "-" + String(Math.random()).slice(2));
+  if (!queue.some((item) => item.id === messageId)) queue.push({ id: messageId, text: text.slice(0, 6000) });
   try { localStorage.setItem(OUTBOX_KEY(), JSON.stringify(queue.slice(-20))); } catch (_) {}
-  add("bot", "📴 Нет соединения. Сообщение сохранено на этом устройстве и будет отправлено после восстановления связи.");
+  add("bot", "📴 Сообщение сохранено на этом устройстве. Оно отправится после восстановления связи.");
   saveLocalHistory();
 }
 async function flushOutbox() {
@@ -127,7 +128,7 @@ async function flushOutbox() {
     while (queue.length && navigator.onLine) {
       typing(true);
       try {
-        const res = await api("/api/chat", { text: queue[0].text });
+        const res = await api("/api/chat", { text: queue[0].text, client_message_id: queue[0].id });
         queue.shift();
         localStorage.setItem(OUTBOX_KEY(), JSON.stringify(queue));
         typing(false);
@@ -235,6 +236,7 @@ $("chipx").onclick = () => { pending = null; $("chip").classList.remove("on"); }
 
 async function send(text, voiceBlob) {
   if (busy) return; busy = true;
+  const requestId = String(Date.now()) + "-" + String(Math.random()).slice(2);
   const h = msgs.querySelector(".hint"); if (h) h.remove();
   let file = null, label = esc(text || "");
   if (pending) { const f = pending; pending = null; $("chip").classList.remove("on"); file = { name: f.name, mime: f.type, b64: await fileToB64(f) };
@@ -242,7 +244,7 @@ async function send(text, voiceBlob) {
     const me = add("me", label); if (f.type.startsWith("image/")) renderAtt(me, { type: "image", mime: f.type, b64: file.b64 }); }
   else if (!voiceBlob) add("me", label);
   if (!navigator.onLine) {
-    if (!file && !voiceBlob && text.trim()) enqueueOffline(text.trim());
+    if (!file && !voiceBlob && text.trim()) enqueueOffline(text.trim(), requestId);
     else { add("bot", "📴 Нет соединения. Текстовая история сохранена, но вложения и голосовую запись нужно будет отправить повторно после восстановления связи."); saveLocalHistory(); }
     busy = false;
     return;
@@ -252,12 +254,19 @@ async function send(text, voiceBlob) {
   try {
     let res;
     if (voiceBlob) res = await api("/api/voice", voiceBlob, { raw: true, headers: { "Content-Type": voiceBlob.type || "audio/mp4" } });
-    else res = await api("/api/chat", { text: text || "", file });
+    else res = await api("/api/chat", { text: text || "", file, client_message_id: requestId });
     typing(false);
     if (res.heard) add("me", "🎙 " + esc(res.heard));
     renderReply(res);
     saveLocalHistory();
-  } catch (e) { typing(false); if (e.message !== "auth") add("bot", "⚠️ " + esc(e.message)); saveLocalHistory(); }
+  } catch (e) {
+    typing(false);
+    if (e.message !== "auth") {
+      if (!file && !voiceBlob && text.trim() && e instanceof TypeError) enqueueOffline(text.trim(), requestId);
+      else add("bot", "⚠️ " + esc(e.message));
+    }
+    saveLocalHistory();
+  }
   busy = false;
 }
 $("form").addEventListener("submit", (e) => { e.preventDefault(); const t = textEl.value.trim(); if (!t && !pending) return; textEl.value = ""; textEl.style.height = "auto"; send(t); });
